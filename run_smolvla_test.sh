@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "用法: $0 <SmolVLA 权重目录或 model.safetensors> <两步 FP16 基准 ZIP 或解压目录>"
+if [[ ( $# != 2 && $# != 4 ) || ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "用法: $0 <SmolVLA 权重目录或 model.safetensors> <NX 基准 ZIP 或解压目录> [--mode forcefp16|full16]"
     if [[ ${1:-} == --help || ${1:-} == -h ]]; then exit 0; fi
     exit 2
 fi
@@ -19,4 +19,4 @@ elif command -v uv >/dev/null; then
 else
     runner=(python3)
 fi
-exec "${runner[@]}" -m examples.smolvla_fp16.benchmark "$1" "$2"
+exec "${runner[@]}" -P -m examples.smolvla_fp16.benchmark "$@"

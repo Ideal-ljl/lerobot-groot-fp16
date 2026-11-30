@@ -1,13 +1,15 @@
-"""Shared SmolVLA two-step Force FP16 policy and processor setup."""
+"""SmolVLA policy, processor and FP16 replay protocols."""
 
 import hashlib
+from collections import Counter
 from pathlib import Path
 from types import MethodType
 
 import torch
 from transformers.models.llama.modeling_llama import LlamaRMSNorm
 
-from examples.groot_fp16.full_fp16_experiment import full_fp16
+from examples.smolvla_fp16.force_fp16 import full_fp16
+from examples.smolvla_fp16.strict_full16 import precision_context
 from lerobot.policies.common.fp16 import fp16_safe_rms_norm
 from lerobot.policies.smolvla import SmolVLAConfig, SmolVLAPolicy
 from lerobot.processor import (
@@ -34,10 +36,10 @@ def scaled_rms_norm(layer: LlamaRMSNorm, x: torch.Tensor) -> torch.Tensor:
 
 
 def load_policy(
-    ckpt: Path, backbone: Path, action_stats_key: str = DEFAULT_ACTION_STATS
+    ckpt: Path, backbone: Path, action_stats_key: str | None = DEFAULT_ACTION_STATS, *, steps: int = 2
 ) -> tuple[SmolVLAPolicy, PolicyProcessorPipeline, PolicyProcessorPipeline]:
     cfg = SmolVLAConfig.from_pretrained(ckpt)
-    cfg.num_steps = 2
+    cfg.num_steps = steps
     cfg.device = "cuda"
     cfg.vlm_model_name = str(backbone.resolve())
     cfg.load_vlm_weights = False
@@ -51,6 +53,9 @@ def load_policy(
             "device_processor": {"device": cfg.device},
         },
     )
+    if action_stats_key is None:
+        # The ten-step NX run used the checkpoint processor as originally loaded.
+        return policy, pre, post
     # The base checkpoint namespaces its statistics by robot, but the processor looks up "action".
     step = next((step for step in post.steps if isinstance(step, UnnormalizerProcessorStep)), None)
     if step is None or not step.stats or action_stats_key not in step.stats:
@@ -68,8 +73,9 @@ def load_policy(
 
 
 def enable_force_fp16(policy: SmolVLAPolicy) -> int:
-    torch.backends.cuda.matmul.allow_fp16_accumulation = True
-    torch.backends.cuda.allow_fp16_bf16_reduction_math_sdp(True)
+    if hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
+        torch.backends.cuda.matmul.allow_fp16_accumulation = False
+    torch.backends.cuda.allow_fp16_bf16_reduction_math_sdp(False)
     policy.half()
     norms = [layer for layer in policy.modules() if isinstance(layer, LlamaRMSNorm)]
     if not norms:
@@ -88,17 +94,32 @@ def prepare_inputs(
 
 
 def infer_actions(
-    policy: SmolVLAPolicy, post: PolicyProcessorPipeline, batch: dict[str, torch.Tensor], noise: torch.Tensor
+    policy: SmolVLAPolicy,
+    post: PolicyProcessorPipeline,
+    batch: dict[str, torch.Tensor],
+    noise: torch.Tensor,
+    mode: str = "forcefp16",
+    replacements: Counter | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, int]:
-    if noise.dtype != torch.float16 or any(
-        value.is_floating_point() and value.dtype != torch.float16 for value in batch.values()
+    legacy = policy.config.num_steps == 10
+    input_dtype = torch.float32 if legacy else torch.float16
+    if noise.dtype != input_dtype or any(
+        value.is_floating_point() and value.dtype != input_dtype for value in batch.values()
     ):
-        raise ValueError("Expected FP16 noise and floating-point policy inputs")
+        raise ValueError(f"Expected {input_dtype} noise and floating-point policy inputs")
     policy.reset()
-    with full_fp16() as audit:
+    with precision_context(mode) as audit:
         raw = policy.predict_action_chunk(dict(batch), noise=noise)
-        actions = post(raw)
-    for value in (raw, actions):
-        if value.dtype != torch.float16 or not value.isfinite().all():
-            raise ValueError("Expected finite FP16 actions")
+        if not legacy:
+            actions = post(raw)
+    if legacy:
+        actions = post(raw.float()).float()
+    if replacements is not None:
+        replacements.update(getattr(audit, "replaced", {}))
+    if (
+        raw.dtype != torch.float16
+        or actions.dtype != input_dtype
+        or not (raw.isfinite().all() and actions.isfinite().all())
+    ):
+        raise ValueError("Invalid SmolVLA action dtype or non-finite values")
     return raw, actions, sum(audit.ops.values())

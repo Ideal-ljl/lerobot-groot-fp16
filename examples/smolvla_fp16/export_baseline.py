@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import transformers
 
+from examples.smolvla_fp16.reference import board_model
 from examples.smolvla_fp16.runtime import (
     DEFAULT_ACTION_STATS,
     digest,
@@ -128,7 +129,7 @@ def main() -> None:
             },
             "precision": (
                 "FP16 observations, noise, normalization, forward and unnormalization; "
-                "scaled Llama RMSNorm, TF32 off, FP16 GEMM accumulation enabled"
+                "scaled Llama RMSNorm, TF32 off, PyTorch default accumulation (full FP16 GEMM accumulation disabled)"
             ),
             "scaled_norms": norms,
             "denoising_steps": cfg.num_steps,
@@ -137,6 +138,7 @@ def main() -> None:
             "python": platform.python_version(),
             "cuda": torch.version.cuda,
             "gpu": torch.cuda.get_device_name(),
+            "board_model": board_model(),
             "verification": "raw observations reprocessed bit-exactly; two disk replays matched the export",
             "cases": cases,
         }

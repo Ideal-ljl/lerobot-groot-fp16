@@ -1,10 +1,4 @@
-"""Force FP16 tensor enforcement; pair with pure_fp16=True for scaled RMSNorm.
-
-This experimental context changes the process-wide default dtype. Use it for
-single-threaded inference, not concurrent model serving. Pre/postprocessing and
-CUDA kernel-internal accumulators are outside its scope. Python dispatch adds
-overhead, so timings are not deployment benchmarks.
-"""
+"""Audit FP16 tensors in single-threaded SmolVLA inference."""
 
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -25,6 +19,9 @@ class FP16TensorCompute(TorchDispatchMode):
         self.non_fp16_outputs = Counter()
         self.ops = Counter()
 
+    def execute(self, func: Callable, args: tuple, kwargs: dict) -> Any:
+        return func(*args, **kwargs)
+
     def __torch_dispatch__(
         self, func: Callable, types: tuple[type, ...], args: tuple = (), kwargs: dict | None = None
     ) -> Any:
@@ -42,7 +39,7 @@ class FP16TensorCompute(TorchDispatchMode):
 
         args = tree_map(convert, args)
         kwargs = tree_map(convert, kwargs or {})
-        result = func(*args, **kwargs)
+        result = self.execute(func, args, kwargs)
         flat, _ = tree_flatten(result)
         bad = [
             x
@@ -66,17 +63,13 @@ class FP16TensorCompute(TorchDispatchMode):
 
 
 @contextmanager
-def full_fp16() -> Iterator[FP16TensorCompute]:
+def full_fp16(mode: FP16TensorCompute | None = None) -> Iterator[FP16TensorCompute]:
     old = torch.get_default_dtype()
-    mode = FP16TensorCompute()
+    if mode is None:
+        mode = FP16TensorCompute()
     torch.set_default_dtype(torch.float16)
     try:
         with mode:
             yield mode
     finally:
         torch.set_default_dtype(old)
-
-
-def naive_rmsnorm(self: torch.nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
-    variance = hidden_states.pow(2).mean(-1, keepdim=True)
-    return self.weight * (hidden_states * torch.rsqrt(variance + self.variance_epsilon))
