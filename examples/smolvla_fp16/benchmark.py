@@ -22,7 +22,7 @@ from examples.smolvla_fp16.runtime import digest, enable_force_fp16, infer_actio
 from examples.smolvla_fp16.score_replay import ACTION_SHAPE, score
 
 BACKBONE = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
-REVISION = "4cde9d208e19519c36917aa170fffc7e381aa0ad"
+REVISION = "7b375e1b73b11138ff12fe22c8f2822d8fe03467"
 
 
 @dataclass
@@ -48,23 +48,16 @@ def load_cases(path: Path) -> tuple[dict, list[Case]]:
         root = ZipPath(archive) if archive is not None else path
         metadata = (root / "manifest.json").read_bytes()
         manifest = json.loads(metadata)
-        # This historical NX bundle records only "Orin"; its sealed manifest pins every case and asset.
-        historical_nx = hashlib.sha256(metadata).hexdigest() == (
-            "497a518b52e4a38af8d6b6e0dad6f4b7eab65ccf987fb981e9ebf01f768cdffe"
-        )
-        if historical_nx:
-            manifest["board_model"] = "Jetson Orin NX"
-            manifest["action_stats_key"] = None
-        elif (
+        if (
             manifest.get("format_version"),
             manifest.get("denoising_steps"),
             manifest.get("scoring_output"),
         ) != (2, 2, "decoded") or not manifest.get("action_stats_key"):
-            raise ValueError("Expected the sealed ten-step NX reference or a two-step SmolVLA v2 bundle")
+            raise ValueError("Expected a two-step SmolVLA v2 bundle")
         if manifest["model"] != "lerobot/smolvla_base":
             raise ValueError("Expected lerobot/smolvla_base")
-        dtype = torch.float32 if historical_nx else torch.float16
-        reference_dtype = np.float32 if historical_nx else np.float16
+        dtype = torch.float16
+        reference_dtype = np.float16
         entries = manifest["cases"]
         if len(entries) != 10 or len({entry["file"] for entry in entries}) != 10:
             raise ValueError("Expected ten distinct cases in sealed replay order")
@@ -128,9 +121,7 @@ def run(checkpoint: Path, data: Path, mode: str = "forcefp16") -> None:
             raise ValueError(f"Checkpoint SHA256 mismatch: {name}")
     backbone = backbone_assets(checkpoint, manifest["backbone_assets_sha256"])
     device = torch.cuda.get_device_name()
-    policy, _, post = load_policy(
-        checkpoint, backbone, manifest["action_stats_key"], steps=manifest["denoising_steps"]
-    )
+    policy, _, post = load_policy(checkpoint, backbone, manifest["action_stats_key"])
     norms = enable_force_fp16(policy)
     if norms != manifest["scaled_norms"]:
         raise ValueError("Scaled RMSNorm count differs from the reference")

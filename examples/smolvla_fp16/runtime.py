@@ -36,10 +36,10 @@ def scaled_rms_norm(layer: LlamaRMSNorm, x: torch.Tensor) -> torch.Tensor:
 
 
 def load_policy(
-    ckpt: Path, backbone: Path, action_stats_key: str | None = DEFAULT_ACTION_STATS, *, steps: int = 2
+    ckpt: Path, backbone: Path, action_stats_key: str = DEFAULT_ACTION_STATS
 ) -> tuple[SmolVLAPolicy, PolicyProcessorPipeline, PolicyProcessorPipeline]:
     cfg = SmolVLAConfig.from_pretrained(ckpt)
-    cfg.num_steps = steps
+    cfg.num_steps = 2
     cfg.device = "cuda"
     cfg.vlm_model_name = str(backbone.resolve())
     cfg.load_vlm_weights = False
@@ -53,9 +53,6 @@ def load_policy(
             "device_processor": {"device": cfg.device},
         },
     )
-    if action_stats_key is None:
-        # The ten-step NX run used the checkpoint processor as originally loaded.
-        return policy, pre, post
     # The base checkpoint namespaces its statistics by robot, but the processor looks up "action".
     step = next((step for step in post.steps if isinstance(step, UnnormalizerProcessorStep)), None)
     if step is None or not step.stats or action_stats_key not in step.stats:
@@ -101,8 +98,7 @@ def infer_actions(
     mode: str = "forcefp16",
     replacements: Counter | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, int]:
-    legacy = policy.config.num_steps == 10
-    input_dtype = torch.float32 if legacy else torch.float16
+    input_dtype = torch.float16
     if noise.dtype != input_dtype or any(
         value.is_floating_point() and value.dtype != input_dtype for value in batch.values()
     ):
@@ -110,10 +106,7 @@ def infer_actions(
     policy.reset()
     with precision_context(mode) as audit:
         raw = policy.predict_action_chunk(dict(batch), noise=noise)
-        if not legacy:
-            actions = post(raw)
-    if legacy:
-        actions = post(raw.float()).float()
+        actions = post(raw)
     if replacements is not None:
         replacements.update(getattr(audit, "replaced", {}))
     if (

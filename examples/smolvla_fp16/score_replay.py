@@ -70,10 +70,7 @@ def compare(nx: Path, candidate: Path) -> dict:
         if baseline[key] != replay[key]:
             raise ValueError(f"Mismatched {key}")
     names = list(baseline["case_hashes"])
-    if len(names) != 10 or (baseline["denoising_steps"], baseline["dtype"]) not in {
-        (2, "float16"),
-        (10, "float32"),
-    }:
+    if len(names) != 10 or (baseline["denoising_steps"], baseline["dtype"]) != (2, "float16"):
         raise ValueError("Unexpected SmolVLA replay protocol")
     dtype = np.dtype(baseline["dtype"])
     rows = []

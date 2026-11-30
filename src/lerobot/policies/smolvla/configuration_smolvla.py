@@ -60,7 +60,7 @@ class SmolVLAConfig(PreTrainedConfig):
     tokenizer_max_length: int = 48
 
     # Decoding
-    num_steps: int = 10
+    num_steps: int = 2
 
     # Attention utils
     use_cache: bool = True
